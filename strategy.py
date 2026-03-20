@@ -1,6 +1,6 @@
 """
-CK Deriv Bot — Strategy
-MTF Analysis + EMA9/21/50 + RSI + MACD + ATR
+CK Deriv Bot — Strategy (Optimized)
+MTF Analysis + EMA + RSI + MACD + ATR (Flexible Entry)
 """
 import config
 import deriv_ws as ws
@@ -8,7 +8,7 @@ import deriv_ws as ws
 
 # ── Indicators ────────────────────────────────────────────────────────────────
 
-def calc_ema(closes: list, period: int) -> float | None:
+def calc_ema(closes: list, period: int):
     if len(closes) < period:
         return None
     k = 2 / (period + 1)
@@ -18,7 +18,7 @@ def calc_ema(closes: list, period: int) -> float | None:
     return round(ema, 6)
 
 
-def calc_rsi(closes: list, period: int = 14) -> float | None:
+def calc_rsi(closes: list, period: int = 14):
     if len(closes) < period + 1:
         return None
     gains, losses = [], []
@@ -32,7 +32,7 @@ def calc_rsi(closes: list, period: int = 14) -> float | None:
     return round(100 - (100 / (1 + avg_gain / avg_loss)), 2)
 
 
-def calc_macd(closes: list, fast=12, slow=26, signal=9) -> dict | None:
+def calc_macd(closes: list, fast=12, slow=26, signal=9):
     if len(closes) < slow + signal:
         return None
     ema_fast = calc_ema(closes, fast)
@@ -40,21 +40,28 @@ def calc_macd(closes: list, fast=12, slow=26, signal=9) -> dict | None:
     if ema_fast is None or ema_slow is None:
         return None
     macd_line = ema_fast - ema_slow
-    # Signal line = EMA of MACD
+
     macd_values = []
     for i in range(slow, len(closes)):
         ef = calc_ema(closes[:i+1], fast)
         es = calc_ema(closes[:i+1], slow)
         if ef and es:
             macd_values.append(ef - es)
+
     if len(macd_values) < signal:
         return None
+
     signal_line = calc_ema(macd_values, signal)
     histogram = macd_line - (signal_line or 0)
-    return {"macd": macd_line, "signal": signal_line, "histogram": round(histogram, 6)}
+
+    return {
+        "macd": macd_line,
+        "signal": signal_line,
+        "histogram": round(histogram, 6)
+    }
 
 
-def calc_atr(candles: list, period: int = 14) -> float | None:
+def calc_atr(candles: list, period: int = 14):
     if len(candles) < period + 1:
         return None
     trs = []
@@ -68,34 +75,27 @@ def calc_atr(candles: list, period: int = 14) -> float | None:
     return round(sum(trs[-period:]) / period, 6)
 
 
-def calc_volatility(candles: list) -> float:
-    """يقيس قوة التذبذب — كلما ارتفع كلما كان السوق أنسب"""
-    if len(candles) < 10:
-        return 0.0
-    ranges = [c["high"] - c["low"] for c in candles[-10:]]
-    return round(sum(ranges) / len(ranges), 6)
-
-
-def detect_trend(closes: list) -> str:
-    """يكتشف الاتجاه العام — UP/DOWN/SIDEWAYS"""
+def detect_trend(closes: list):
     if len(closes) < 20:
         return "SIDEWAYS"
+
     ema9  = calc_ema(closes, 9)
     ema21 = calc_ema(closes, 21)
     ema50 = calc_ema(closes, 50)
     price = closes[-1]
+
     if ema9 and ema21 and ema50:
         if price > ema9 > ema21 > ema50:
             return "UP"
         elif price < ema9 < ema21 < ema50:
             return "DOWN"
+
     return "SIDEWAYS"
 
 
 # ── Single TF Analysis ────────────────────────────────────────────────────────
 
-def analyze_timeframe(candles: list) -> dict:
-    """يحلل timeframe واحد ويرجع الإشارة"""
+def analyze_timeframe(candles: list):
     if len(candles) < 60:
         return {"signal": "HOLD", "confirmations": 0, "trend": "SIDEWAYS"}
 
@@ -116,64 +116,50 @@ def analyze_timeframe(candles: list) -> dict:
     buy_confirms  = 0
     sell_confirms = 0
 
-    # EMA Cross: EMA9 فوق EMA21
     if ema9 > ema21:
         buy_confirms += 1
     elif ema9 < ema21:
         sell_confirms += 1
 
-    # EMA50 فلتر اتجاه
     if price > ema50:
         buy_confirms += 1
     elif price < ema50:
         sell_confirms += 1
 
-    # RSI
     if rsi <= config.RSI_BUY:
         buy_confirms += 1
     elif rsi >= config.RSI_SELL:
         sell_confirms += 1
 
-    # MACD Histogram
     if macd["histogram"] > 0:
         buy_confirms += 1
     elif macd["histogram"] < 0:
         sell_confirms += 1
 
-    # اتجاه عام
     if trend == "UP":
         buy_confirms += 1
     elif trend == "DOWN":
         sell_confirms += 1
 
     signal = "HOLD"
+
     if buy_confirms >= config.MIN_CONFIRMATIONS and buy_confirms > sell_confirms:
         signal = "BUY"
     elif sell_confirms >= config.MIN_CONFIRMATIONS and sell_confirms > buy_confirms:
         signal = "SELL"
 
     return {
-        "signal":       signal,
+        "signal": signal,
         "confirmations": max(buy_confirms, sell_confirms),
-        "buy_confirms":  buy_confirms,
-        "sell_confirms": sell_confirms,
-        "trend":         trend,
-        "ema9":  ema9,
-        "ema21": ema21,
-        "ema50": ema50,
-        "rsi":   rsi,
-        "macd":  macd,
-        "atr":   atr,
-        "price": price,
+        "trend": trend,
+        "rsi": rsi,
+        "atr": atr,
     }
 
 
-# ── MTF Analysis ─────────────────────────────────────────────────────────────
+# ── MTF Analysis (FIXED 🔥) ───────────────────────────────────────────────────
 
-def check_signal(symbol: str) -> dict:
-    """
-    يحلل الرمز عبر 3 timeframes ويرجع إشارة موحدة
-    """
+def check_signal(symbol: str):
     result = {
         "signal": "HOLD",
         "reason": "",
@@ -184,72 +170,68 @@ def check_signal(symbol: str) -> dict:
     }
 
     signals = {}
+
     for tf in config.MTF_TIMEFRAMES:
         candles = ws.sync_get_candles(symbol, tf, count=150)
         if not candles:
-            result["reason"] = f"No candles for {symbol} {tf}s"
+            result["reason"] = f"No candles {tf}"
             return result
-        analysis = analyze_timeframe(candles)
-        signals[tf] = analysis
+        signals[tf] = analyze_timeframe(candles)
 
     result["mtf_signals"] = {
         f"{tf}s": s["signal"] for tf, s in signals.items()
     }
 
-    # تحقق من توافق الإشارات
     all_signals = [s["signal"] for s in signals.values()]
+    buy_count = all_signals.count("BUY")
+    sell_count = all_signals.count("SELL")
 
-    if all(s == "BUY" for s in all_signals):
-        # كل الفريمات صاعدة ✅
-        main = signals[config.MTF_TIMEFRAMES[1]]  # 5m للتفاصيل
-        result["signal"]       = "BUY"
-        result["reason"]       = f"MTF BUY ✅ | RSI:{main['rsi']} | {main['trend']}"
-        result["rsi"]          = main["rsi"]
-        result["atr"]          = main["atr"]
+    main = signals[config.MTF_TIMEFRAMES[1]]
+
+    if buy_count >= 2:
+        result["signal"] = "BUY"
+        result["reason"] = f"MTF BUY (2/3)"
+        result["rsi"] = main["rsi"]
+        result["atr"] = main["atr"]
         result["confirmations"] = main["confirmations"]
 
-    elif all(s == "SELL" for s in all_signals):
-        # كل الفريمات نازلة ✅
-        main = signals[config.MTF_TIMEFRAMES[1]]
-        result["signal"]       = "SELL"
-        result["reason"]       = f"MTF SELL ✅ | RSI:{main['rsi']} | {main['trend']}"
-        result["rsi"]          = main["rsi"]
-        result["atr"]          = main["atr"]
+    elif sell_count >= 2:
+        result["signal"] = "SELL"
+        result["reason"] = f"MTF SELL (2/3)"
+        result["rsi"] = main["rsi"]
+        result["atr"] = main["atr"]
         result["confirmations"] = main["confirmations"]
 
     else:
-        result["reason"] = f"MTF conflict: {result['mtf_signals']}"
+        result["reason"] = f"MTF weak {result['mtf_signals']}"
 
     return result
 
 
-# ── Market Selector ───────────────────────────────────────────────────────────
+# ── Market Ranking ───────────────────────────────────────────────────────────
 
-def rank_markets() -> list:
-    """
-    يرتب الأسواق بناءً على:
-    1. قوة التذبذب (ATR)
-    2. وضوح الاتجاه
-    3. قوة الإشارة
-    """
+def rank_markets():
     rankings = []
-    for symbol in list(config.SYMBOLS.keys())[:8]:  # أسرع 8 فقط
+
+    for symbol in list(config.SYMBOLS.keys())[:8]:
         try:
-            candles = ws.sync_get_candles(symbol, 300, count=50)  # 5m
+            candles = ws.sync_get_candles(symbol, 300, count=50)
             if not candles:
                 continue
-            vol   = calc_volatility(candles)
+
             closes = [c["close"] for c in candles]
-            trend  = detect_trend(closes)
-            atr    = calc_atr(candles) or 0
-            score  = vol * (2 if trend != "SIDEWAYS" else 0.5)
+            trend = detect_trend(closes)
+            atr = calc_atr(candles) or 0
+
+            score = atr * (2 if trend != "SIDEWAYS" else 0.5)
+
             rankings.append({
                 "symbol": symbol,
-                "score":  score,
-                "atr":    atr,
-                "trend":  trend,
-                "vol":    vol,
+                "score": score,
+                "trend": trend,
+                "atr": atr,
             })
+
         except Exception:
             continue
 
